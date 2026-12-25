@@ -1,3 +1,7 @@
+## 2026-12-25 · 新聞解析套件安全更新
+
+Nexus 將 [RSS 新聞](features/briefing.md)與[個股新聞](features/stock-detail.md)使用的 `fast-xml-parser` 從 5.11.2 更新至 5.12.2，涵蓋 [GHSA-7cfw-w2rf-f3jc](https://github.com/advisories/GHSA-7cfw-w2rf-f3jc) 和 [GHSA-474x-hrwr-fgx4](https://github.com/advisories/GHSA-474x-hrwr-fgx4) 的修補。新聞來源、更新頻率與使用者設定維持原樣。
+
 ## 2026-12-25 · 分點歷史日期查核
 
 [分點追蹤](features/broker-watch.md)手動查詢較早日期時，先補查交易日曆。遇到休市或日曆資料不足時會顯示原因，停止查詢分點。事件評分和權證測試也已排除執行日期造成的誤差。
