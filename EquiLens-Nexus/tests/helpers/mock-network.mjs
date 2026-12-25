@@ -31,7 +31,11 @@ globalThis.fetch = async (url, opts) => {
     }
     const ds = q.get('dataset');
     if (ds === 'TaiwanStockInfoWithWarrantSummary') return json({ status: 200, data: q.get('data_id') ? SUMMARY.filter(r => r.target_stock_id === q.get('data_id')) : SUMMARY });
-    if (ds === 'TaiwanStockTradingDate') return json({ status: 200, data: weekdays(40).map(date => ({ date })) });
+    if (ds === 'TaiwanStockTradingDate') {
+      const start = q.get('start_date');
+      const dates = weekdays(60).filter(date => date >= start && date !== '2026-10-09');
+      return json({ status: 200, data: dates.map(date => ({ date })) });
+    }
     return json({ status: 200, data: [] });
   }
   if (u.hostname === 'www.twse.com.tw' && u.pathname.includes('MI_INDEX') && q.get('type') === '0999') return json(MI_INDEX);

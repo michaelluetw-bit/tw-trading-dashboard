@@ -1478,10 +1478,22 @@ const server = http.createServer(async (req,res) => {
       const x=clock(),ds=(await tradingDates()).filter(d=>d<=x.date);
       // 今天有盤中紀錄但交易日曆還沒列入今天時，仍視為交易日
       if(x.weekday>=1&&x.weekday<=5&&ds.at(-1)<x.date&&replayToday()?.date===x.date)ds.push(x.date);
-      if(date&&ds.length&&date>=ds[0]&&!ds.includes(date))throw new UserError('{date} 不是交易日',{date});
+      if(date && !ds.includes(date)){
+        // 近期日曆以外的日期，補查前一週以確認來源確實涵蓋該日。
+        const calendar = !ds.length || date < ds[0]
+          ? await data.calendar(minusDays(date, 7))
+          : ds;
+        if(!calendar.includes(date)){
+          if(!calendar.some(day => day < date) || !calendar.some(day => day > date && day <= x.date)){
+            throw new UserError('查無交易日');
+          }
+          throw new UserError('{date} 不是交易日',{date});
+        }
+      }
       // 未指定日期：今天 18:30 後查今天，否則查前一個交易日
       if(!date)date=ds.at(-1)===x.date&&x.hm<'18:30'?ds.at(-2):ds.at(-1);
       if(!date)throw new UserError('查無交易日');
+      if(bw.busy)throw new UserError('分點追蹤查詢中，請稍候');
       runBrokerWatch(date,{manual:true}).catch(e=>console.error(t('分點追蹤失敗：')+e.message));
       return json(res,202,{ok:true,started:true,...chipwatchInfo(date)});
     }

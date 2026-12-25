@@ -98,12 +98,18 @@ test('server: broker tracking adds call warrants per branch; stock warrant panel
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ interval: 20, monitor: false, chipwatch: { branches: [{ id: '9268', name: '凱基台北' }, { id: '9200', name: '凱基' }], auto: false } }));
   fs.writeFileSync(path.join(dir, 'universe.json'), JSON.stringify([{ id: '3017', name: '奇鋐', sector: '電腦及週邊設備業', market: '上市' }, { id: '2454', name: '聯發科', sector: '半導體業', market: '上市' }, { id: '2330', name: '台積電', sector: '半導體業', market: '上市' }]));
   fs.writeFileSync(path.join(dir, 'watchlist.json'), JSON.stringify(['3017']));
-  const child = spawn(process.execPath, ['--import', path.join(root, 'tests/helpers/mock-network.mjs'), 'server.mjs'], { cwd: root, env: { ...process.env, PORT: '4397', EQUITY_DATA_DIR: dir, FINMIND_API_TOKEN: 'mock', MOCK_LOG: log }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['--import', path.join(root, 'tools/screenshots/clock.mjs'), '--import', path.join(root, 'tests/helpers/mock-network.mjs'), 'server.mjs'], { cwd: root, env: { ...process.env, DEMO_TIME: '2026-12-25T21:30:00+08:00', PORT: '4397', EQUITY_DATA_DIR: dir, FINMIND_API_TOKEN: 'mock', MOCK_LOG: log }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('exit', c => reject(new Error(`Server exited ${c}`))); setTimeout(() => reject(new Error('Server startup timeout')), 10000).unref(); });
     const base = 'http://127.0.0.1:4397/api/', get = async p => { const r = await fetch(base + p); return { status: r.status, body: await r.json() }; };
     const s = (await get('state')).body, post = async (p, b) => { const r = await fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': s.csrf }, body: JSON.stringify(b) }); return { status: r.status, body: await r.json() }; };
     // 非交易日直接拒絕；查詢在背景執行（202），以 GET /api/chipwatch?date= 取得進度與結果
+    for (const date of ['2026-12-26', '2026-12-19', '2026-10-09', '2026-09-01']) {
+      const rejected = await post('chipwatch/query', { date });
+      assert.equal(rejected.status, 400, date);
+      if (date === '2026-09-01') assert.match(rejected.body.error, /查無交易日/);
+      if (date === '2026-10-09') assert.match(rejected.body.error, /不是交易日/);
+    }
     const bad = await post('chipwatch/query', { date: '2026-10-17' });
     assert.equal(bad.status, 400); assert.match(bad.body.error, /不是交易日/);
     const q = await post('chipwatch/query', { date: '2026-10-16' });
