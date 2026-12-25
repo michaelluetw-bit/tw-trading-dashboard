@@ -38,7 +38,7 @@ import { dispositions, tpexDayTrade, callWarrantQuotes } from './lib/providers/t
 import { cnyesNews } from './lib/providers/cnyes.mjs';
 import { queryFlows, validFlowDate, cacheableFlow } from './lib/flows.mjs';
 import { queryHeatmap, validHeatDate, cacheableHeatmap, buildStreamHeatmap, buildLiveHeatmap, liveWindow, LIVE_REFRESH_MS } from './lib/heatmap.mjs';
-import { focusNews, weekAgenda } from './lib/briefing.mjs';
+import { focusNews, latestNews, weekAgenda } from './lib/briefing.mjs';
 import { createNewsHealth, newsSourceInfo } from './lib/news-health.mjs';
 import { normalizeNews, validNewsInput, createNewsState, scanNewsSource, saveNewsState, quietNow } from './lib/newswatch.mjs';
 import { normalizeWatchGroups, editWatchGroups, setWatch } from './lib/watchgroups.mjs';
@@ -219,9 +219,20 @@ function streamPlanNow(p,dtReady=true){
   const planId=p.stream.plan?p.stream.plan(providerInfo()[p.id],want):'developer';
   return planStream({spec:p.stream,planId,universe:streamUniverse(),watchlistSize:watchlist.length,fullAllowed:s.enabled&&dtReady&&dtFallback!==today(),bookSlots,bookExtras});
 }
+let streamStarting=false;
 async function streamTick(){
-  const p=data.pick('stream');
+  const p=data.pick('stream'),market=M();
   if(settings.monitor===false||!feedWindow()||!p){if(stream){stream.close();stream=null;}if(bookRec){const r=bookRec;bookRec=null;r.close();}streamState={...streamState,connected:false,provider:p?.id||null};return;}
+  if(stream&&streamState.provider!==p.id){stream.close();stream=null;}
+  let key;
+  if(!stream){
+    // 鑰匙圈可能比排程週期慢，等目前這次開連線完成，避免遺留第二組推播。
+    if(streamStarting)return;
+    streamStarting=true;
+    try { key=await getSecret(p.id,p.keyEnv); }
+    finally { streamStarting=false; }
+    if(!key||settings.monitor===false||!feedWindow()||M()!==market||data.pick('stream')!==p)return;
+  }
   bookPrepare(today());
   // 當沖引擎建立失敗時不影響推播：改用精簡模式（聚合行情）讓雷達與看板照常運作
   let dtReady=false,dtError='';
@@ -229,13 +240,11 @@ async function streamTick(){
   const plan=streamPlanNow(p,dtReady);
   subscribedIds=new Set(plan.ids);
   if(dtReady){const e=dt.engine;e.setMode(plan.full?'full':'lite');if(p.streamHistory)dtHistory.load({ids:dtScanIds().filter(id=>subscribedIds.has(id)),date:dt.date,source:p.id,engine:e,active:()=>dt?.engine===e&&feedWindow(),interval:Math.ceil(60000/plan.plan.perMinute)+10}).catch(()=>{});}
-  if(stream&&streamState.provider!==p.id){stream.close();stream=null;}
   streamState={...streamState,dtError};
   const meta={provider:p.id,mode:plan.full?'full':'lite',plan:plan.planId,limit:plan.plan.limit,perMinute:plan.plan.perMinute,total:plan.total};
   if(!stream){
-    const key=await getSecret(p.id,p.keyEnv);if(!key)return;
     streamState={...meta,connected:false,symbols:plan.ids.length,subscribed:0,expected:plan.ids.length*plan.channels.length,lastAt:0,alive:0,error:'',since:0,resumed:0,connections:[]};
-    stream=createStreamPool({spec:p.stream,key,market:M(),groups:plan.groups,flushMs:500,onEvents:onStreamEvents,onEvent:ev=>{if(!validStreamEvent(ev))return;onBookEvent(ev);if(ev.kind==='book'&&subscribedIds.has(ev.id))dt?.engine.ingest([ev]);},onStatus:onStreamStatus});
+    stream=createStreamPool({spec:p.stream,key,market,groups:plan.groups,flushMs:500,onEvents:onStreamEvents,onEvent:ev=>{if(!validStreamEvent(ev))return;onBookEvent(ev);if(ev.kind==='book'&&subscribedIds.has(ev.id))dt?.engine.ingest([ev]);},onStatus:onStreamStatus});
   }else{streamState={...streamState,...meta};stream.update(plan.groups);}
   bookStart(plan);
   // 自動判斷方案：完整模式連線 15 秒後訂閱仍不足（方案上限不夠），今天改用精簡模式
@@ -950,13 +959,25 @@ async function queryGroupRank(force=false){
   grLive={at:Date.now(),data:pack};return pack;
 }
 setInterval(()=>{
-  const x=clock(),date=x.date;
+  const x=clock(),date=x.date,now=Date.now();
   if(!researchScope.groups.length||x.weekday<1||x.weekday>5||x.minute<M().close+5||grDates().includes(date))return;
-  if(grAttempt.date===date&&Date.now()-grAttempt.at<5*60e3)return;grAttempt={date,at:Date.now()};
-  // 優先用本機資料（時光機收盤畫格、快照、日成交，不需請求）；都不足時再取一次快照。資料日期不是今天（休市）或涵蓋不足就不存，5 分鐘後重試
-  const q=grCloseQuotes(date);if(q){write(`grouprank-${date}.json`,grPack(date,q,'close'));return;}
-  if(Date.now()<monitorPauseUntil||!data.has('snapshot'))return; // 快照暫停中（例如方案不足），等每日更新後用日成交補建
-  latestSnapRows().then(({date:d,rows})=>{const q=d===date?quotesFromSnapshot(rows,grMeta()):null;if(q&&grCover(q)>=.8)write(`grouprank-${date}.json`,grPack(date,q,'close'));}).catch(e=>console.error(t('族群排名收盤紀錄失敗：')+e.message));
+  if(grAttempt.date!==date)grAttempt={date,at:0,pending:false,remoteRetryAt:0};
+  const attempt=grAttempt;
+  if(attempt.pending||now-attempt.at<5*60e3)return;
+  attempt.at=now;attempt.pending=true;
+  void (async()=>{
+    // Local data remains eligible on the normal cadence even after a provider denied a snapshot.
+    const q=grCloseQuotes(date);
+    if(q){write(`grouprank-${date}.json`,grPack(date,q,'close'));return;}
+    if(now<Math.max(monitorPauseUntil,attempt.remoteRetryAt)||!data.has('snapshot'))return;
+    const expectedProvider=data.source('snapshot');
+    try{
+      const {date:d,rows}=await latestSnapRows();
+      if(grAttempt!==attempt||data.source('snapshot')!==expectedProvider||grDates().includes(date))return;
+      const q=d===date?quotesFromSnapshot(rows,grMeta()):null;
+      if(q&&grCover(q)>=.8)write(`grouprank-${date}.json`,grPack(date,q,'close'));
+    }catch(e){if(blocked(e))attempt.remoteRetryAt=Date.now()+30*60e3;throw e;}
+  })().catch(e=>console.error(t('族群排名收盤紀錄失敗：')+e.message)).finally(()=>{attempt.pending=false;});
 },30000).unref();
 
 /* ---------- 新聞推播 ---------- */
@@ -978,7 +999,7 @@ async function scanNewsOnce(){
   const started=Date.now(),generation=newsGeneration,scopeRef=researchScope,health=newsHealth,x=clock(),dates=x.hour<8?[minusDays(x.date,1),x.date]:[x.date];
   // Keep the first/resume decision with this batch, including replies after later ticks.
   const forceSeed=!newsState.at||started-newsState.at>10*60e3;
-  const fmId=data.has('marketNews')?data.source('marketNews'):null,scope=new Set(scopeIds(researchScope));
+  const fmId=data.has('marketNews')?data.source('marketNews'):null,scope=new Set([...scopeIds(researchScope),...watchlist]);
   const sources=[
     ...(fmId?[{id:fmId,interval:58e3,request:async()=>{const rows=[];for(const date of dates)rows.push(...await data.marketNews(date));return rows;}}]:[]),
     ...(cnyesOn()?[
@@ -994,6 +1015,21 @@ async function scanNewsOnce(){
       if(!newsState)newsState=createNewsState(read('news-seen.json',null));
       let fresh=[],seeded=false;
       if(success){
+        // Persist watchlist headlines even with no diagnosis open. Merge after I/O
+        // so concurrent price updates and manual news searches retain their data.
+        const watchIds = new Set(watchlist), grouped = new Map();
+        for (const row of rows) {
+          if (!watchIds.has(row.stock_id)) continue;
+          const date = /T.*(?:Z|[+-]\d\d:\d\d)$/.test(row.date) ? new Date(Date.parse(row.date) + 8*3600e3).toISOString().replace('T',' ').slice(0,19) : row.date;
+          if (!grouped.has(row.stock_id)) grouped.set(row.stock_id, []);
+          grouped.get(row.stock_id).push({...row,date});
+        }
+        for (const [stockId, news] of grouped) {
+          const previous = raw[stockId] || {};
+          raw[stockId] = {...previous, news:[...new Map([...(previous.news || []),...news].map(n=>[n.link || n.title,n])).values()]};
+          write(`stocks/${stockId}.json`,raw[stockId]);
+        }
+        if (grouped.size) invalidate();
         ({fresh,seeded}=scanNewsSource(newsState,id,rows,{scope,forceSeed}));
         if(fresh.length)health[id].lastNew=Date.now();
       }
@@ -1086,7 +1122,8 @@ setInterval(()=>{
   const rs=normalizeReportSettings(settings.report);if(!rs.auto||reportBusy||!llmConfigured())return;
   const x=clock(),date=x.date;
   if(x.weekday<1||x.weekday>5||x.hm<rs.time||reportDates().includes(date))return;
-  if(!replayToday()||replayToday().date!==date)return; // 今天沒有盤中紀錄（休市或監控關閉）時不自動產生
+  // 快照受限或只用 Shioaji 推播時可能沒有時光機；當日有效日行情也足以產生日報。
+  if(replayToday()?.date!==date&&!market().stocks.some(s=>s.asOf===date&&Number.isFinite(s.price)&&s.price>0))return;
   if(reportAttempt.date!==date)reportAttempt={date,n:0,at:0};
   if(reportAttempt.n>=3||Date.now()-reportAttempt.at<20*60e3)return;
   reportAttempt.n++;reportAttempt.at=Date.now();
@@ -1129,11 +1166,20 @@ const instStore={
   get:(date,want)=>{const c=read(`institutions/${date}.json`,null);if(!c?.ids)return null;const have=new Set(c.ids);return [...want].every(id=>have.has(id))?c.rows.filter(r=>want.has(r.stock_id)):null;},
   set:(date,rows,want)=>{fs.mkdirSync(path.join(LOCAL,'institutions'),{recursive:true});write(`institutions/${date}.json`,{ids:[...want],rows});},
 };
+function finishUpdate(reload = false) {
+  job.running=false;job.finishedAt=new Date().toISOString();job.dataset=null;
+  try {
+    if(reload)raw=readStocks(scopeIds(researchScope));
+    write('last-job.json',job);
+  } catch(e) {
+    job.message=e.message;job.errors.push({message:e.message});throw e;
+  } finally {invalidate();}
+}
 async function refresh(scope, ids) {
   controller = new AbortController();
   job = { running:true, done:0, total:0, current:t('股票清單'), dataset:'universe', errors:[], message:t('讀取股票清單…'), startedAt:new Date().toISOString() };
-  write('last-job.json',job);
   try {
+    write('last-job.json',job);
     const options = { signal:controller.signal }, cutoff = cutoffForUpdate();
     // 股票清單只是名稱與產業的參考：取不到時沿用上次清單與研究族群的股票資料，不中斷個股更新
     if (data.has('universe')) {
@@ -1168,18 +1214,19 @@ async function refresh(scope, ids) {
     }
     job.message = controller.signal.aborted ? t('更新已停止，資料已保留') : t('已完成 {n} 檔更新', { n:job.done }) + (job.errors.length ? t('，部分資料未取得') : '');
   } catch (e) { job.message = e.message; job.errors.push({ message:e.message }); }
-  finally { job.running = false; job.finishedAt = new Date().toISOString(); job.dataset = null; write('last-job.json', job); invalidate(); }
+  finally { finishUpdate(); }
 }
 async function refreshPatternMarket(){
-  controller=new AbortController();job={running:true,done:0,total:0,current:t('股票清單'),errors:[],message:t('準備全市場型態資料'),startedAt:new Date().toISOString()};write('last-job.json',job);
+  controller=new AbortController();job={running:true,done:0,total:0,current:t('股票清單'),errors:[],message:t('準備全市場型態資料'),startedAt:new Date().toISOString()};
   try{
+    write('last-job.json',job);
     const options={cutoff:cutoffForUpdate(),signal:controller.signal};
     if(data.has('universe')){const next=await data.universe(options);if(!next.length)throw new UserError('股票清單為空');universe=next;write('universe.json',universe);}
     const result=await updatePatternData(universe,{...options,onProgress:p=>Object.assign(job,p)});
     job.message=controller.signal.aborted?t('型態更新已停止；保留上次完整快照'):result.complete?t('型態資料更新完成'):t('部分日期未回傳資料；保留上次完整快照，請重試');
     if(!result.complete&&!controller.signal.aborted)job.errors.push({message:t('型態快照未完成')});
   }catch(e){job.message=e.message;job.errors.push({message:e.message});}
-  finally{job.running=false;job.finishedAt=new Date().toISOString();job.dataset=null;raw=readStocks(scopeIds(researchScope));invalidate();write('last-job.json',job);}
+  finally{finishUpdate(true);}
 }
 function validateWeights(weights) { return weights && Object.keys(WEIGHTS).every(k => Number.isInteger(weights[k]) && weights[k] >= 0 && weights[k] <= 100) && Object.keys(WEIGHTS).reduce((s,k) => s + weights[k],0) === 100; }
 
@@ -1219,7 +1266,7 @@ function saveRemote(b){
   return remoteInfo();
 }
 // 資料源或金鑰變更後：重新評估可用因子、清除暫停狀態
-function providersChanged(only=null){newsGeneration++;for(const [id,s] of Object.entries(newsHealth))if(!only||id===only)s.pausedUntil=null;invalidate();grLive={at:0,data:null};calendarCache={date:'',dates:[]};monitorPauseUntil=0;monitorError='';kbarDenied={until:0,error:''};newsPauseUntil=0;}
+function providersChanged(only=null){newsGeneration++;for(const [id,s] of Object.entries(newsHealth))if(!only||id===only)s.pausedUntil=null;invalidate();grLive={at:0,data:null};grAttempt={date:'',at:0};calendarCache={date:'',dates:[]};monitorPauseUntil=0;monitorError='';kbarDenied={until:0,error:''};newsPauseUntil=0;}
 const keyText=(k,min=8)=>typeof k==='string'&&k.length>=min&&k.length<=10000&&!/\s/.test(k);
 async function saveProviderKey(id,key){
   const p=PROVIDERS[id];if(!p||p.key==='none')throw new UserError('此資料源不需要金鑰');
@@ -1276,7 +1323,7 @@ function importBundle(b,parts){
 }
 
 /* ---------- HTTP ---------- */
-const STATIC = { '/':'index.html', '/app.js':'app.js', '/heatmap.js':'heatmap.js', '/heat-feed.js':'heat-feed.js', '/briefing.js':'briefing.js','/flow-cards.js':'flow-cards.js', '/live.js':'live.js', '/quote-source.js':'quote-source.js', '/news-source.js':'news-source.js', '/group-rank-source.js':'group-rank-source.js', '/insight-ui.js':'insight-ui.js', '/report-card.js':'report-card.js', '/save-image.js':'save-image.js', '/prefs.js':'prefs.js', '/grouprank.js':'grouprank.js', '/i18n.js':'i18n.js', '/setup.js':'setup.js', '/market.js':'market.js', '/daytrade.js':'daytrade.js', '/intraday.js':'intraday.js', '/chipwatch.js':'chipwatch.js', '/hud.css':'hud.css', '/favicon.svg':'favicon.svg' };
+const STATIC = { '/':'index.html', '/app.js':'app.js', '/heatmap.js':'heatmap.js', '/heat-feed.js':'heat-feed.js', '/briefing.js':'briefing.js','/flow-cards.js':'flow-cards.js', '/live.js':'live.js', '/quote-source.js':'quote-source.js', '/news-source.js':'news-source.js', '/news-groups.js':'news-groups.js', '/group-rank-source.js':'group-rank-source.js', '/insight-ui.js':'insight-ui.js', '/report-card.js':'report-card.js', '/save-image.js':'save-image.js', '/prefs.js':'prefs.js', '/grouprank.js':'grouprank.js', '/i18n.js':'i18n.js', '/setup.js':'setup.js', '/market.js':'market.js', '/daytrade.js':'daytrade.js', '/intraday.js':'intraday.js', '/chipwatch.js':'chipwatch.js', '/hud.css':'hud.css', '/favicon.svg':'favicon.svg' };
 // 舊版模組丟出的一般錯誤（尚未改成 UserError）中，可以直接顯示的訊息
 const LEGACY_MESSAGE=/FinMind|金鑰|股票|族群|設定|格式|請|更新|無效|內容|行情|休市|公布|日期|查無|日報|雷達|時光機|畫格|分組|自選/;
 const server = http.createServer(async (req,res) => {
@@ -1544,6 +1591,7 @@ const server = http.createServer(async (req,res) => {
       if(job.running||flowBusy||heatBusy)return json(res,409,{error:t('已有資料更新或查詢進行中，請稍候再查詢熱浪圖')});
       const result=await runHeatmap(b.date);return json(res,200,{data:result,dates:heatFiles().slice(-60)});
     }
+    if(route==='/api/briefing/latest-news'&&req.method==='GET')return json(res,200,await latestNews());
     if(route==='/api/briefing/news'&&req.method==='GET'){const offset=Number(url.searchParams.get('offset')||0);if(![0,1].includes(offset))throw new UserError('請選擇有效日期');return json(res,200,await focusNews({offset,refresh:url.searchParams.get('refresh')==='1'}));}
     if(route==='/api/briefing/week'&&req.method==='GET')return json(res,200,await weekAgenda({refresh:url.searchParams.get('refresh')==='1'}));
     if(route==='/api/flows'&&req.method==='GET'){const date=url.searchParams.get('date');if(!validFlowDate(date))throw new UserError('請選擇有效日期');return json(res,200,{data:read('flows-'+date+'.json',null)});}
@@ -1592,14 +1640,14 @@ const server = http.createServer(async (req,res) => {
     if(route==='/api/pattern-update'&&req.method==='POST'){
       if(job.running)return json(res,409,{error:t('已有更新進行中')});
       if(!data.has('dailyAll'))throw new UserError('目前的資料源不支援全市場單日行情；型態選股只掃描已有資料的研究名單與自選股');
-      void refreshPatternMarket();
+      void refreshPatternMarket().catch(e=>console.error(e.message));
       return json(res,202,{ok:true});
     }
     if (route === '/api/health') return json(res,200,{ ok:true, app:'equilens-nexus',version:APP_VERSION, market:config().market, language:language() });
     // 手機版（Pocket）用：市場、語言、配色與可用功能（不含任何金鑰）
     if (route === '/api/profile' && req.method === 'GET') { const c = config(); return json(res,200,{ language:c.language, market:clientMarket(M()), upColor:upColor(), capabilities:capabilityMap(), publicUrl:c.publicUrl, remote:(({tunnel,hosts,contact})=>({tunnel,hosts,contact}))(remoteInfo()), setupDone:c.setupDone, llmConfigured:llmConfigured(), dataConfigured:Object.values(capabilityMap()).some(Boolean) }); }
     if (route === '/api/job' && req.method === 'GET') return json(res,200,{ job, busy:flowBusy||heatBusy });
-    if (route === '/api/detail') { const s = market().stocks.find(s => s.id === url.searchParams.get('id')); return s ? json(res,200,{ ...s, news:raw[s.id]?.news || [], evidence:evidence.filter(e => e.stockId === s.id) }) : json(res,404,{ error:t('找不到此股票') }); }
+    if (route === '/api/detail') { const s = market().stocks.find(s => s.id === url.searchParams.get('id')); return s ? json(res,200,{ ...s, news:raw[s.id]?.news || [], newsCheckedAt:raw[s.id]?.newsCheckedAt || 0, evidence:evidence.filter(e => e.stockId === s.id) }) : json(res,404,{ error:t('找不到此股票') }); }
     if (route === '/api/update' && req.method === 'POST') {
       if (job.running) return json(res,409,{ error:t('已有更新進行中') });
       const b = await body(req);
@@ -1607,7 +1655,7 @@ const server = http.createServer(async (req,res) => {
       if (b.scope === 'selected' && (!Array.isArray(b.ids) || b.ids.length > 100 || !b.ids.every(validId))) throw new UserError('股票代碼格式錯誤');
       if (!data.has('daily')) throw new UserError('目前啟用的資料源不支援「{cap}」，請到「資料與設定 → 資料來源」啟用支援的資料源', { cap:t(CAPABILITIES.daily) });
       selectedUpdateIds(researchScope,b.scope,b.ids||[],watchlist);
-      void refresh(b.scope, b.ids || []);
+      void refresh(b.scope, b.ids || []).catch(e=>console.error(e.message));
       return json(res,202,{ ok:true });
     }
     if (route === '/api/cancel' && req.method === 'POST') { controller?.abort(); return json(res,200,{ ok:true }); }
@@ -1632,10 +1680,11 @@ const server = http.createServer(async (req,res) => {
     }
     if (route === '/api/news' && req.method === 'POST') {
       const b = await body(req); if (!inScope(b.id)) throw new UserError('股票不在研究範圍內，請先加入族群');
+      if (b.auto === true && Date.now() - (raw[b.id]?.newsCheckedAt || 0) < 5 * 60000) return json(res,200,{ok:true,cached:true});
       if (job.running) throw new UserError('請等待價格更新完成，再取得新聞');
-      if (!data.has('news')) throw new UserError('目前啟用的資料源不支援「{cap}」，請到「資料與設定 → 資料來源」啟用支援的資料源', { cap:t(CAPABILITIES.news) });
+      if (!data.has('news') && M().id !== 'TW') throw new UserError('目前啟用的資料源不支援「{cap}」，請到「資料與設定 → 資料來源」啟用支援的資料源', { cap:t(CAPABILITIES.news) });
       job = { running:true, done:0, total:3, current:b.id, dataset:'news', errors:[], message:t('讀取近三個日曆日新聞…') }; controller = new AbortController();
-      void (async () => { try { const news = await fetchNews(b.id,raw[b.id]?.news, { cutoff:today(), signal:controller.signal }); raw[b.id] = { ...(raw[b.id] || {}), news }; write(`stocks/${b.id}.json`,raw[b.id]); job.done=3; job.message=t('近三個日曆日新聞已更新'); } catch(e) { job.message=e.message; } finally { job.running=false; invalidate(); } })();
+      void (async () => { try { const news = await fetchNews(b.id,raw[b.id]?.news, { cutoff:today(), signal:controller.signal, name:uniIndex().meta.get(b.id)?.name }); raw[b.id] = { ...(raw[b.id] || {}), news, newsCheckedAt:Date.now() }; write(`stocks/${b.id}.json`,raw[b.id]); job.done=3; job.message=t('近三個日曆日新聞已更新'); } catch(e) { job.message=e.message; } finally { job.running=false; invalidate(); } })();
       return json(res,202,{ ok:true });
     }
     if (route === '/api/evidence' && req.method === 'POST') {
@@ -1677,10 +1726,11 @@ setInterval(() => {
     if(data.has('dailyAll'))await heat();
     await refresh(settings.autoScope,[]);const firstOk=!job.errors.length;
     if(!data.has('dailyAll'))await heat();
-    if(controller?.signal.aborted){settings.lastAutoDate=date;saveSettings();return;}
+    const markFinished=()=>{write('settings.json',{...settings,lastAutoDate:date});settings.lastAutoDate=date;};
+    if(controller?.signal.aborted){markFinished();return;}
     if(data.has('dailyAll'))await refreshPatternMarket();
     if(!firstOk){job.errors.push({message:t('族群研究更新未全部成功，稍後自動重試')});job.message+=t('；族群研究仍有更新失敗項目');write('last-job.json',job);}
-    if(controller?.signal.aborted||firstOk&&!job.errors.length){settings.lastAutoDate=date;saveSettings();}
-  })();
+    if(controller?.signal.aborted||firstOk&&!job.errors.length)markFinished();
+  })().catch(e=>console.error(e.message));
 },30000).unref();
 for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>{controller?.abort();server.close(()=>process.exit(0));});

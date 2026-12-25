@@ -1,3 +1,4 @@
+import { groupHeadlines } from './news-groups.js';
 import { renderFlowCards, downloadFlowCard } from './flow-cards.js';
 import { initHeatmap, heatPage, mountHeatmap } from './heatmap.js';
 import { initBriefing, briefPage, mountBriefing } from './briefing.js';
@@ -19,7 +20,7 @@ const factorColors = ['#22e6ff', '#9b8cff', '#ffc34d', '#ff4fd8'];
 const C = { up: '#ff3d5a', down: '#16e38b', grid: '#16263d', text: '#6b84a6', ma20: '#ffc34d', ma60: '#9b8cff', ma120: '#22e6ff', vol: '#28405f' };
 
 const PAGES = {
-  home: { title: '今日焦點', eyebrow: 'Morning Brief · Pre-market', sub: '開盤前先看這裡：昨日台股收盤後到今晨美股收盤的焦點新聞，以及本周經濟數據與科技財報行程。' },
+  home: { title: '今日焦點', eyebrow: 'Market News · Calendar', sub: '查看最新市場新聞、本周經濟數據與科技財報行程。' },
   heatmap: { title: '資金熱浪', eyebrow: 'Market Pulse · Sector Heatmap', sub: '當日資金流向：面積為成交金額、顏色為漲跌幅，依產業別切分板塊（資料源沒有全市場行情時以研究族群為範圍）。' },
   grouprank: { title: '族群排名', eyebrow: 'Sector Strength Ranking', sub: '研究總覽各族群的盤中漲幅排名：排除低量個股並以 √成交金額加權；同範圍且涵蓋一致時才比較升降名次。' },
   live: { title: '盤中雷達', eyebrow: 'Intraday Radar · Live Board', sub: '盤中定時掃描即時行情：族群與自選股即時走勢、爆量與急拉急殺、漲跌停與型態進場提醒，手機同步推播。' },
@@ -224,7 +225,7 @@ function topics() {
   <section class="panel contentpad"><h2>新增事件判讀</h2><p>由你判斷事件對未來 1–3 個月的影響，系統按實現程度與日期衰減計分。</p><form id="evidence-form"><div class="formgrid"><label class="field full">股票代碼<input name="stockId" placeholder="例如 2330" required pattern="[1-9][0-9]{3}" list="stocks-list"><datalist id="stocks-list">${state.stocks.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</datalist></label><label class="field full">事件摘要<input name="title" required minlength="3" maxlength="180" placeholder="例如：法說會確認產能開出時程"></label><label class="field full">原文來源<input name="url" type="url" required placeholder="https://..."></label><label class="field full">事件日期<input name="date" type="date" required max="${state.cutoff}" value="${state.cutoff}"></label><label class="field">影響方向<select name="direction"><option value="positive">正面</option><option value="neutral">中性</option><option value="negative">負面</option></select></label><label class="field">證據進度<select name="stage"><option value="watch">待驗證</option><option value="confirmed">已確認</option><option value="realized">已實現</option></select></label></div><div class="form-actions"><button type="submit" class="primary">儲存判讀</button></div></form></section></div>`;
 }
 function eventCard(e, removable = false) { return `<article class="event-card"><div class="event-top"><span><button class="textbtn" data-stock="${e.stockId}">${esc(e.stockId)} ${esc(e.name || '')}</button> · ${esc(e.date)}</span><span class="${e.direction === 'positive' ? 'up' : e.direction === 'negative' ? 'down' : 'muted'}">${({ positive: '正面', neutral: '中性', negative: '負面' })[e.direction]}</span></div><h3>${esc(e.title)}</h3><div class="event-bottom"><span class="tag">${({ watch: '待驗證', confirmed: '已確認', realized: '已實現' })[e.stage]}</span><a href="${safeLink(e.url)}" target="_blank" rel="noopener noreferrer">查看原文 ↗</a>${removable ? `<button class="textbtn" data-delete-event="${e.id}" style="margin-left:auto">刪除</button>` : ''}</div></article>`; }
-function newsFeed() { const news = state.headlines || []; return `<section class="panel" style="margin-top:16px"><div class="panelhead"><div><h2><span class="idx">02</span>新聞線索</h2><p>含新聞與社群線索 · 請先核實原文 · 不自動計分</p></div></div>${news.length ? news.map((n, i) => `<article class="event-card"><div class="event-top"><span>${esc(n.stockId)} ${esc(n.name)} · ${esc(n.source)}</span><span>${esc(n.date)}</span></div><h3><a href="${safeLink(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title || '閱讀新聞原文')} ↗</a></h3><div class="event-bottom"><button data-review-news="${i}">建立事件判讀 →</button></div></article>`).join('') : '<div class="empty"><p>可在研究名單內的個股診斷取得近三日新聞。</p></div>'}</section>`; }
+function newsFeed() { const news = groupHeadlines(state.headlines || []); return `<section class="panel" style="margin-top:16px"><div class="panelhead"><div><h2><span class="idx">02</span>新聞線索</h2><p>含新聞與社群線索 · 請先核實原文 · 不自動計分</p></div></div>${news.length ? news.map((n, i) => `<article class="event-card"><div class="event-top"><span>${n.stocks.map(stock => `${esc(stock.stockId)} ${esc(stock.name)}`).join('、')} · ${esc(n.source)}</span><span>${esc(n.date)}</span></div><h3><a href="${safeLink(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title || '閱讀新聞原文')} ↗</a></h3><div class="event-bottom">${n.stocks.map(stock => `<button data-review-news="${stock.index}">${esc(stock.name || stock.stockId)} · 建立事件判讀 →</button>`).join('')}</div></article>`).join('') : '<div class="empty"><p>可在研究名單內的個股診斷取得近三日新聞。</p></div>'}</section>`; }
 
 /* ---------- settings / method ---------- */
 function settings() {
@@ -259,7 +260,8 @@ function candleChart(rows) {
   [0, Math.floor(p.length / 2), p.length - 1].forEach(i => svg += `<text x="${x(i)}" y="${Hh - 14}" fill="${C.text}" font-size="11" font-family="Consolas,monospace" text-anchor="${i === 0 ? 'start' : i === p.length - 1 ? 'end' : 'middle'}">${p[i].date}</text>`);
   return `<svg class="pricechart" viewBox="0 0 ${W} ${Hh}" role="img" aria-label="近 90 個交易日還原價格 K 線與 20、60、120 日均線">${svg}</svg>`;
 }
-async function openStock(id) { selectedId = id; const dialog = $('#detail-dialog'); if (!dialog.open) dialog.showModal(); $('#detail').innerHTML = '<div class="contentpad"><button data-action="close-detail" style="float:right">關閉</button><p><i class="spinner"></i>讀取個股診斷…</p></div>'; try { const s = await api(`detail?id=${id}`); if (selectedId !== id) return; renderDetail(s); fillDetailExtras(id, () => selectedId); } catch (e) { $('#detail').innerHTML = `<div class="empty"><p>${esc(e.message)}</p><button data-action="close-detail">關閉</button></div>`; } }
+async function openStock(id) { selectedId = id; const dialog = $('#detail-dialog'); if (!dialog.open) dialog.showModal(); $('#detail').innerHTML = '<div class="contentpad"><button data-action="close-detail" style="float:right">關閉</button><p><i class="spinner"></i>讀取個股診斷…</p></div>'; try { const s = await api(`detail?id=${id}`); if (selectedId !== id) return; renderDetail(s); fillDetailExtras(id, () => selectedId); void autoStockNews(id); } catch (e) { $('#detail').innerHTML = `<div class="empty"><p>${esc(e.message)}</p><button data-action="close-detail">關閉</button></div>`; } }
+function detailNews(s) { return `<section class="detail-news"><div class="charttitle"><h3>事件與相關新聞</h3><div class="actions"><button data-action="add-evidence">新增事件判讀</button><button data-news-stock="${s.id}" ${state.job.running ? 'disabled' : ''}>取得近三日新聞</button></div></div>${s.evidence.map(e => eventCard(e)).join('')}${s.news.some(n => String(n.date).slice(0,10) >= new Date(Date.parse(state.cutoff + 'T00:00:00Z') - 2*864e5).toISOString().slice(0,10)) ? s.news.filter(n => String(n.date).slice(0,10) >= new Date(Date.parse(state.cutoff + 'T00:00:00Z') - 2*864e5).toISOString().slice(0,10) && String(n.date).slice(0,10) <= state.cutoff).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20).map(n => `<article class="event-card"><div class="event-top"><span>${esc(n.source)}</span><span>${esc(n.date)}</span></div><h3><a href="${safeLink(n.link)}" target="_blank" rel="noopener noreferrer">${esc(n.title || '閱讀新聞原文')} ↗</a></h3></article>`).join('') : '<p class="fine">近三日尚無新聞結果；可按上方按鈕重新查詢。搜尋不保證涵蓋所有報導，新聞不自動計分。</p>'}</section>`; }
 function renderDetail(s) {
   $('#detail').innerHTML = `<div class="detailtop"><div><p class="eyebrow">Company Research / ${s.id}</p><h2>${esc(s.name)} <span class="stockcode">${s.market} · ${esc(s.groupNames?.join('、') || s.sector)}</span></h2><div class="price">${fmt(s.price, 2)} <span class="${cls(s.change)}" style="font-size:1rem">${pct(s.change)}</span></div><p>收盤日期 ${s.asOf || '尚未取得'} · 成交量 ${fmt(s.volume)} ${MK.unit()} · 產業 ${esc(s.sector)}</p></div><div class="actions">${watchSelect(s.id, s.name)}<button data-chart-live="${s.id}">走勢／五檔</button><button class="close" data-action="close-detail" aria-label="關閉個股診斷">×</button></div></div>
   <div class="detailbody"><div class="summaryband"><div class="bigscore">${fmt(s.score)}<small> /100</small></div><div class="summarytext"><strong>${esc(s.rating)} <span class="tag cyan">有效權重 ${s.coverage}%</span></strong><p>${s.complete ? '四維資料完整，可進一步檢視風險與估值。' : '部分因子仍待補齊；分數僅反映目前可用資料。'}<br>觀察期間 1–3 個月 · 不代表預測報酬或合理價值</p></div><button style="margin-left:auto" data-update-stock="${s.id}" ${state.job.running ? 'disabled' : ''}>⟳ 更新</button></div>
@@ -269,7 +271,7 @@ function renderDetail(s) {
   ${detailExtrasShell({ id: s.id, name: s.name, close: s.price })}
   <section class="diagnosis"><h3>分項診斷與證據</h3><table><tbody>${Object.entries(factorNames).map(([k, l]) => `<tr><td>${l}</td><td>${s[k].reasons.map(r => esc(r)).join('<br>')}</td></tr>`).join('')}</tbody></table></section>
   ${s.risks.length ? `<section class="riskbox"><h3>需要留意的條件</h3><ul class="bullet-list">${s.risks.map(r => `<li>${esc(r)}</li>`).join('')}</ul></section>` : ''}${Object.keys(s.errors).length ? `<details style="margin-top:18px"><summary>資料來源狀態</summary><ul class="bullet-list">${Object.entries(s.errors).map(([k, v]) => `<li>${esc(k)}：${esc(v)}</li>`).join('')}</ul></details>` : ''}
-  <section class="detail-news"><div class="charttitle"><h3>事件與相關新聞</h3><div class="actions"><button data-action="add-evidence">新增事件判讀</button><button data-news-stock="${s.id}" ${state.job.running ? 'disabled' : ''}>取得近三日新聞</button></div></div>${s.evidence.map(e => eventCard(e)).join('')}${s.news.length ? s.news.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20).map(n => `<article class="event-card"><div class="event-top"><span>${esc(n.source)}</span><span>${esc(n.date)}</span></div><h3><a href="${safeLink(n.link)}" target="_blank" rel="noopener noreferrer">${esc(n.title || '閱讀新聞原文')} ↗</a></h3></article>`).join('') : '<p class="fine">尚未取得新聞。新聞不自動計分；可在閱讀原文後新增事件判讀。</p>'}</section></div>`;
+  ${detailNews(s)}</div>`;
 }
 
 /* ---------- events (core) ---------- */
@@ -408,3 +410,29 @@ document.addEventListener('change', e => { const k = e.target.dataset?.prefSelec
 try { applyState(await api('state')); await setLanguage(state.config?.language || 'zh-TW'); draw(); if (page === 'patterns') loadPatterns(); if (page === 'live') enterLive(); if (page === 'grouprank') enterGroupRank(); if (page === 'chips') enterChips(); } catch (e) { $('#app').innerHTML = `<div class="boot"><b>NEXUS OFFLINE</b><p>暫時無法連接本機服務：${esc(e.message)}。請重新啟動衡析 Nexus 後重新整理。</p></div>`; }
 let pollBusy = false;
 setInterval(async () => { if (!state || document.hidden || pollBusy) return; pollBusy = true; try { const previous = state.job.running; await load(false); if (previous && !state.job.running && page === 'patterns') await loadPatterns(); if (previous || state.job.running) { if (['settings', 'topics', 'flows', 'heatmap'].includes(page) || document.querySelector('dialog[open]')) return; draw(); if (previous && !state.job.running && $('#detail-dialog').open && selectedId) await openStock(selectedId); } } catch { } finally { pollBusy = false; } }, 5000);
+
+// Only refresh the currently visible diagnosis; never fetch the entire research list.
+let stockNewsBusy = false;
+const stockNewsNext = new Map();
+async function autoStockNews(id) {
+  if (stockNewsBusy || document.hidden || !state || state.job.running || !$('#detail-dialog').open || !document.querySelector('.detail-news') || Date.now() < (stockNewsNext.get(id) || 0)) return;
+  stockNewsBusy = true;
+  stockNewsNext.set(id, Date.now() + 60000);
+  try {
+    await api('news', { id, auto: true });
+    for (let i = 0; i < 40; i++) {
+      const current = await api('job');
+      if (!current.job.running) break;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (i === 39) return;
+    }
+    const s = await api(`detail?id=${id}`);
+    if (s.newsCheckedAt) stockNewsNext.set(id, Math.max(Date.now() + 60000, s.newsCheckedAt + 5 * 60000));
+    if (selectedId === id && $('#detail-dialog').open) {
+      const section = document.querySelector('.detail-news');
+      if (section) section.outerHTML = detailNews(s);
+    }
+  } catch { /* Keep existing news; retry on the next visible check. */ }
+  finally { stockNewsBusy = false; }
+}
+setInterval(() => { if (selectedId) void autoStockNews(selectedId); }, 60000);

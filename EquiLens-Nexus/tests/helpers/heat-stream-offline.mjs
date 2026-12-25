@@ -1,7 +1,22 @@
 // Test-only quote transport: no socket, broker key, order or external HTTP call.
 import fs from 'node:fs';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import '../../tools/screenshots/clock.mjs';
+
+if (process.env.HEAT_TEST_SLOW_KEYCHAIN === '1') {
+  const spawn = childProcess.spawn;
+  let reads = 0;
+  childProcess.spawn = (command, args, options) => {
+    if (command !== 'security' || !args.includes('shioaji')) return spawn(command, args, options);
+    // The first read overlaps the next 5-second stream check.
+    const delay = reads++ === 0 ? 6500 : 0;
+    return spawn(process.execPath, ['-e', `setTimeout(() => process.stdout.write('offline-test'), ${delay})`], options);
+  };
+  syncBuiltinESMExports();
+}
+
 const RealSocket = EventTarget;
 globalThis.WebSocket = class extends RealSocket {
   constructor(){super();this.closed=false;setTimeout(()=>this.dispatchEvent(new Event('open')),5);}

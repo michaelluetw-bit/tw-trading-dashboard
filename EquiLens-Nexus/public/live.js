@@ -59,7 +59,9 @@ function rulesSection(stock) {
 }
 let tick = 0;
 setInterval(async () => {
-  if (!C || document.hidden) return; tick++;
+  if (!C) return;
+  if (document.hidden) { if (L.notify && newsOn()) await loadAlerts(!L.date); return; }
+  tick++;
   const onPage = C.page() === 'live';
   if (tick % 30 === 0 && !onPage) await refreshMonitor(); // 每 5 分鐘同步一次（例如手機改了新聞推播開關）
   if (marketOpen() || newsOn() || (onPage && tick % 6 === 0)) {
@@ -278,7 +280,12 @@ export function detailExtrasShell(stock) {
   <section class="panel ix-wide"><div class="panelhead"><h3>🎫 認購權證</h3><span class="fine">FinMind 權證標的對照 · 證交所／櫃買權證行情</span></div><div class="contentpad" id="ix-warrants"><p><i class="spinner"></i>讀取權證資料…</p></div></section></div>`;
 }
 export async function fillDetailExtras(id, current) {
-  const fill = async (sel, path, render) => { try { const d = await C.api(path); if (current() === id && document.querySelector(sel)) document.querySelector(sel).innerHTML = render(d); } catch (e) { if (current() === id && document.querySelector(sel)) document.querySelector(sel).innerHTML = `<p class="fine">${esc(e.message)}</p>`; } };
+  const holderLink = MK.market().id === 'TW' && /^[1-9]\d{3}$/.test(id)
+    ? `<p class="fine"><a href="https://toalpha.tw/stock/${id}/holders" target="_blank" rel="noopener noreferrer">前往 ToAlpha 查看股權分散（大戶定義不同） ↗</a></p>` : '';
+  const fill = async (sel, path, render) => {
+    try { const d = await C.api(path); if (current() === id && document.querySelector(sel)) document.querySelector(sel).innerHTML = render(d) + (sel === '#ix-holders' && !d?.series?.length ? holderLink : ''); }
+    catch (e) { if (current() === id && document.querySelector(sel)) document.querySelector(sel).innerHTML = `<p class="fine">${esc(e.message)}</p>${sel === '#ix-holders' ? holderLink : ''}`; }
+  };
   await Promise.all([fill('#ix-brokers', 'brokers?id=' + id, brokerHTML), fill('#ix-holders', 'holders?id=' + id, holderHTML), fill('#ix-warrants', 'warrants?id=' + id, warrantHTML)]);
 }
 
@@ -299,7 +306,7 @@ export function claudeSettings() {
   const st = C.state(), rs = L.report?.settings || { auto: true, time: '16:30' };
   if (!L.reportLoaded) loadReport().then(() => C.page() === 'settings' && C.redraw());
   return `<section class="panel contentpad"><h2>AI 盤後日報排程 <span class="tag ${st.llmConfigured ? 'cyan' : 'amber'}">${st.llmConfigured ? 'LINKED' : 'OFFLINE'}</span></h2><p>${st.llmConfigured ? `使用 <b translate="no">${esc(st.llm?.model || '')}</b>（可在上方「推理模型」更換）。` : '請先在上方「推理模型」設定服務與金鑰。'}</p>
-  <form id="report-form" style="margin-top:18px"><div class="formgrid"><label class="field">自動產生時間<input type="time" name="time" value="${esc(rs.time)}" required></label><label class="checkbox field" style="flex-direction:row;align-self:end"><input type="checkbox" name="auto" ${rs.auto ? 'checked' : ''}>平日自動產生並推播</label></div><p class="fine">只在當天有盤中監控紀錄時自動產生（休市日略過）。一份日報約使用數萬 input tokens，費用依所選服務的定價計算。</p><div class="form-actions"><button type="submit">儲存日報設定</button></div></form></section>`;
+  <form id="report-form" style="margin-top:18px"><div class="formgrid"><label class="field">自動產生時間<input type="time" name="time" value="${esc(rs.time)}" required></label><label class="checkbox field" style="flex-direction:row;align-self:end"><input type="checkbox" name="auto" ${rs.auto ? 'checked' : ''}>平日自動產生並推播</label></div><p class="fine">當天有盤中監控紀錄或有效日行情時自動產生；兩者皆無則略過。一份日報約使用數萬 input tokens，費用依所選服務的定價計算。</p><div class="form-actions"><button type="submit">儲存日報設定</button></div></form></section>`;
 }
 
 /* ---------- 設定頁：新聞推播 ---------- */

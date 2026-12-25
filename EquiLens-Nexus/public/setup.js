@@ -8,7 +8,9 @@ export function initSetup(ctx) { C = ctx; }
 const esc = s => C.esc(s);
 async function loadConfig(force = false) {
   if (S.cfg && !force) return S.cfg;
-  if (!S.loading) S.loading = C.api('config').then(c => { S.cfg = c; return c; }).finally(() => { S.loading = null; });
+  if (!S.loading) S.loading = Promise.all([C.api('config'), C.api('monitor').catch(() => null)])
+    .then(([c, monitor]) => { S.cfg = { ...c, news: monitor?.news || null }; return S.cfg; })
+    .finally(() => { S.loading = null; });
   return S.loading;
 }
 const lang = () => S.cfg?.config.language || C.state()?.config?.language || 'zh-TW';
@@ -32,7 +34,7 @@ const LLM_NOTES = {
 // 功能 → 需要的資料能力（設定精靈的「目前可用功能」清單）
 const FEATURES = [
   ['研究評分與日 K', ['daily']], ['盤中即時看板', ['snapshot'], 'board'], ['盤中雷達即時推播', ['stream']], ['當沖監控（逐筆、分 K、五檔）', ['stream']], ['當沖資格與參考價', ['dayTrade']], ['資金熱浪（全市場）', ['dailyAll']], ['型態選股（全市場）', ['dailyAll']],
-  ['5 分 K', ['intraday']], ['法人籌碼分數', ['institutional']], ['營收成長', ['revenue']], ['本益比', ['valuation']], ['新聞推播', ['marketNews']],
+  ['5 分 K', ['intraday']], ['法人籌碼分數', ['institutional']], ['營收成長', ['revenue']], ['本益比', ['valuation']], ['新聞推播', ['marketNews'], 'news'],
   ['券商分點', ['brokers']], ['法人／期貨籌碼總覽', ['flows']],
 ];
 
@@ -56,7 +58,16 @@ function providerList(cfg) {
 }
 function featureList(cfg) {
   const caps = cfg.capabilities, local = cfg.market.local || [];
-  return `<ul class="setup-features">${FEATURES.filter(([, need]) => !need.some(c => ['brokers', 'flows'].includes(c)) || local.includes(need[0])).map(([name, need, kind]) => { const src = kind==='board'&&caps.stream==='shioaji'?'shioaji':need.map(c => caps[c]).find(Boolean); return `<li class="${src ? 'ok' : 'no'}"><span>${src ? '✓' : '—'}</span>${esc(name)}${src ? ` <small class="muted" translate="no">${esc(cfg.providers.find(p => p.id === src)?.name || src)}</small>` : ''}</li>`; }).join('')}</ul>`;
+  const newsNames = { cnyes: t('鉅亨網'), technews: t('科技新報'), ltn: t('自由財經') };
+  return `<ul class="setup-features">${FEATURES.filter(([, need]) => !need.some(c => ['brokers', 'flows'].includes(c)) || local.includes(need[0])).map(([name, need, kind]) => {
+    const src = kind==='board'&&caps.stream==='shioaji'?'shioaji':need.map(c => caps[c]).find(Boolean);
+    const available = kind === 'news' && typeof cfg.news?.capable === 'boolean' ? cfg.news.capable : !!src;
+    const unknown = kind === 'news' && !cfg.news && !src;
+    const label = kind === 'news' && cfg.news?.sources?.length
+      ? cfg.news.sources.map(id => cfg.providers.find(p => p.id === id)?.name || newsNames[id] || id).join('、')
+      : src ? cfg.providers.find(p => p.id === src)?.name || src : '';
+    return `<li class="${available ? 'ok' : 'no'}"><span>${unknown ? '?' : available ? '✓' : '—'}</span>${esc(name)}${unknown ? ` <small class="muted">${esc(t('狀態未確認'))}</small>` : available && label ? ` <small class="muted" translate="no">${esc(label)}</small>` : ''}</li>`;
+  }).join('')}</ul>`;
 }
 function preferPanel(cfg) {
   const enabled = cfg.providers.filter(p => p.enabled && p.supportsMarket);

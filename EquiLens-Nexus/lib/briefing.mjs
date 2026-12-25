@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { LOCAL, read, write } from './storage.mjs';
+import { RSS_INTERVAL, fetchRssArticles } from './providers/rss-news.mjs';
 
 const TW = 8 * 3600e3, DAY = 864e5;
 const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) EquiLens-Nexus', Accept: 'application/json' };
@@ -72,6 +73,54 @@ export function mapNews(item) {
     time: item.publishAt * 1000, url: `https://news.cnyes.com/news/id/${Number(item.newsId)}`,
     tw: [...tw].slice(0, 8), us: [...us].slice(0, 6).map(([code, name]) => ({ code, name: /[一-鿿]/.test(name) && !/ETF/.test(name) ? name : code })),
   };
+}
+
+const latestStates = new Map();
+let latestPending = null;
+async function latestSource(id, interval, now, request) {
+  const old = latestStates.get(id);
+  if (old && now >= old.checkedAt && now - old.checkedAt < interval) return old;
+  try {
+    const items = await request();
+    const state = { id, checkedAt: now, fetchedAt: now, items, error: '' };
+    latestStates.set(id, state); return state;
+  } catch {
+    const state = { id, checkedAt: now, fetchedAt: old?.fetchedAt || null, items: old?.items || [], error: '讀取失敗' };
+    latestStates.set(id, state); return state;
+  }
+}
+export async function latestNews({ now = Date.now(), fetcher = getJSON, rssFetcher = fetchRssArticles } = {}) {
+  if (latestPending) return latestPending;
+  latestPending = (async () => {
+    const names = { cnyes: '鉅亨網', technews: '科技新報', ltn: '自由財經' };
+    const links = { cnyes: SOURCES.news.url, technews: 'https://technews.tw/', ltn: 'https://ec.ltn.com.tw/' };
+    const cnyes = async () => {
+      const result = await fetcher('https://api.cnyes.com/media/api/v1/newslist/category/headline?page=1&limit=100');
+      if (!Array.isArray(result?.items?.data)) throw new Error('invalid news');
+      const seen = new Set();
+      return result.items.data.filter(n => {
+        const id = Number(n?.newsId), time = Number(n?.publishAt) * 1000;
+        return Number.isSafeInteger(id) && id > 0 && typeof n.title === 'string' && n.title.trim() &&
+          Number.isFinite(time) && time > 0 && time <= now && !seen.has(id) && seen.add(id);
+      }).map(n => ({ ...mapNews({ ...n, market: Array.isArray(n.market) ? n.market : [], stock: Array.isArray(n.stock) ? n.stock : [] }), publisher: names.cnyes }));
+    };
+    const rss = id => async () => (await rssFetcher(id, { now })).map(a => ({
+      id: a.link, title: a.title, summary: '', category: names[id], section: id, publisher: names[id],
+      must: false, time: Date.parse(a.date), url: a.link, tw: [], us: [],
+    })).filter(a => Number.isFinite(a.time) && a.time <= now);
+    const states = await Promise.all([
+      latestSource('cnyes', 60000, now, cnyes),
+      ...['technews', 'ltn'].map(id => latestSource(id, RSS_INTERVAL, now, rss(id))),
+    ]);
+    const failed = states.filter(s => s.error).map(s => names[s.id]);
+    return {
+      items: states.flatMap(s => s.items).sort((a, b) => b.time - a.time),
+      checkedAt: states[0].checkedAt, fetchedAt: states[0].fetchedAt, source: SOURCES.news,
+      sources: states.map(s => ({ id: s.id, title: names[s.id], url: links[s.id], checkedAt: s.checkedAt, fetchedAt: s.fetchedAt, error: s.error })),
+      stale: !!failed.length, error: failed.length ? `${failed.join('、')}暫時無法連線，顯示其餘或上次取得的新聞` : '',
+    };
+  })().finally(() => { latestPending = null; });
+  return latestPending;
 }
 
 const newsMemo = new Map();

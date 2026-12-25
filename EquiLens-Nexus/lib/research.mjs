@@ -1,3 +1,4 @@
+import { stockNewsSearch } from './providers/stock-news-search.mjs';
 // 研究名單個股資料更新：依目前資料源的能力逐項取得日成交與還原股價、法人買賣超、營收、估值；
 // 取不到的項目保留舊資料並記錄原因；同一天已成功的項目不重抓（可停止後續傳）。
 import { data } from './providers/index.mjs';
@@ -61,8 +62,12 @@ export async function bulkInstitutions(ids, cutoff, { signal, days = 22, onProgr
 }
 
 // 個股近三個日曆日新聞（資料源一次一天）
-export async function fetchNews(id, previous = [], { cutoff, signal } = {}) {
+export async function fetchNews(id, previous = [], { cutoff, signal, name } = {}) {
   const rows = [...previous];
+  if (!data.has('news')) {
+    rows.push(...await stockNewsSearch(id, { name, cutoff, signal }));
+    return [...new Map(rows.map(r => [r.link || r.title, r])).values()];
+  }
   for (let i = 0; i < 3; i++) rows.push(...await data.news(id, minusDays(cutoff, i), { signal }));
   return [...new Map(rows.filter(r => String(r.date).slice(0, 10) >= minusDays(cutoff, 90)).map(r => [r.link || r.title, r])).values()];
 }

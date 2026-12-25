@@ -10,6 +10,12 @@ test('RSS uses XML structure, CDATA and source-owned original URLs; stores no de
  const rows=parse(feed(item({title:'台積電 & AI',description:'<p>合成摘要</p>'})));assert.deepEqual(rows,[{stock_id:'2330',title:'台積電 & AI',link:'https://technews.tw/2026/10/23/example/',date:'2026-10-23T01:00:00.000Z',source:'科技新報'}]);
  assert.equal(parse(feed(item({link:'https://ec.ltn.com.tw/article/123'})),'ltn')[0].source,'自由財經');
 });
+test('homepage RSS returns all valid headlines without adding article text',()=>{
+ assert.equal(typeof rss.parseRssArticles,'function');
+ const rows=rss.parseRssArticles('technews',feed(item({title:'一般科技新聞',description:'不應回傳的摘要'})),{now:Date.parse('2026-10-23T02:00:00Z')});
+ assert.deepEqual(rows,[{title:'一般科技新聞',link:'https://technews.tw/2026/10/23/example/',date:'2026-10-23T01:00:00.000Z',source:'科技新報'}]);
+ assert.deepEqual(rss.parseRssArticles('technews',feed(item({link:'https://technews.tw.evil.test/a'})),{now:Date.parse('2026-10-23T02:00:00Z')}),[]);
+});
 test('RSS rejects malformed XML, non-feed documents, DOCTYPE and ENTITY but accepts an empty channel',()=>{
  assert.deepEqual(parse(feed('')),[]);
  for(const xml of ['<rss><channel></rss>','<html><body>empty</body></html>','<!DOCTYPE rss><rss><channel/></rss>','<!DOCTYPE rss [<!ENTITY x "台積電">]><rss><channel/></rss>','<rss/>'])assert.throws(()=>parse(xml),/RSS/);

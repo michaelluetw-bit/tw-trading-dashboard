@@ -1,6 +1,6 @@
 // Twelve Data（全球多市場，需金鑰）：股票清單、日 K、分 K、批次即時報價。
 // 依方案以「點數」計費：每檔股票每次查詢 1 點，免費方案每分鐘 8 點，因此盤中監控只適合少量股票，付費方案可監控更多。
-import { DataError, fetchJSON, num, sleep } from './common.mjs';
+import { DataError, fetchJSON, num, sleep, stopped } from './common.mjs';
 
 const BASE = 'https://api.twelvedata.com';
 const LABEL = 'Twelve Data';
@@ -14,14 +14,15 @@ export const VENUE = {
 const used = [];
 async function spend(n, perMinute, signal) {
   for (;;) {
+    if (signal?.aborted) throw stopped();
     const now = Date.now(); while (used.length && now - used[0] > 60000) used.shift();
     if (used.length + n <= perMinute) { for (let i = 0; i < n; i++) used.push(now); return; }
     await sleep(Math.max(500, 60000 - (now - used[0]) + 50), signal);
   }
 }
-const perMinuteOf = ctx => Math.max(1, Number(ctx.perMinute) || 8);
+const perMinuteOf = ctx => Math.max(1, Math.floor(Number(ctx.perMinute) || 8));
 async function get(path, params, ctx, credits = 1) {
-  await spend(Math.min(credits, perMinuteOf(ctx)), perMinuteOf(ctx), ctx.signal);
+  await spend(credits, perMinuteOf(ctx), ctx.signal);
   const u = new URL(BASE + path); for (const [k, v] of Object.entries(params)) if (v != null && v !== '') u.searchParams.set(k, v);
   const r = await fetchJSON(u, { headers: { Authorization: `apikey ${ctx.key}` }, signal: ctx.signal, label: LABEL });
   const b = r.body;
@@ -71,10 +72,11 @@ export default {
     for (const v of seriesRows(b, id)) { price.push({ date: v.datetime.slice(0, 10), stock_id: id, open: v.open, max: v.high, min: v.low, close: v.close, Trading_Volume: v.volume, Trading_money: v.volume * v.close, spread: prev != null ? Math.round((v.close - prev) * 1e4) / 1e4 : null }); prev = v.close; }
     return { price, adjusted: price, adjustedIsRaw: true };
   },
-  // 批次報價：每次最多 120 檔，每檔 1 點
+  // 批次報價：每次最多 120 檔，亦不得超過方案的每分鐘點數；每檔 1 點
   snapshot: async (ids, ctx) => {
     const out = [];
-    for (let i = 0; i < ids.length; i += 120) { const chunk = ids.slice(i, i + 120), b = await get('/quote', { symbol: chunk.join(','), ...where(ctx.market) }, ctx, chunk.length); out.push(...parseQuotes(b, chunk, ctx.market.lot, ctx.market.tz)); }
+    const limit = Math.min(120, perMinuteOf(ctx));
+    for (let i = 0; i < ids.length; i += limit) { const chunk = ids.slice(i, i + limit), b = await get('/quote', { symbol: chunk.join(','), ...where(ctx.market) }, ctx, chunk.length); out.push(...parseQuotes(b, chunk, ctx.market.lot, ctx.market.tz)); }
     return out;
   },
   intraday: async (id, date, ctx) => {

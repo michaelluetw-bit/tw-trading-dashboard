@@ -1,10 +1,12 @@
 # EquiLens (衡析) · Taiwan stock trading dashboard
 
-Taiwan research-list news also uses TechNews and Liberty Times Finance RSS, polled independently every five minutes with conservative company matching, per-source health and shared deduplication. See [news notifications](docs/features/news-push.md).
+The desktop home page combines cnyes headlines with TechNews and Liberty Times Finance RSS in publication order; each source has its own update time and error state. The Pocket page keeps the pre-market window. With desktop notifications enabled, an open background tab continues checking for new events; browser throttling can delay checks. See [news notifications](docs/features/news-push.md).
 
 FinMind credential state is separate from entitlement evidence. Existing eligibility is preserved; invalid or paused credentials stop requests. Unknown access does not imply a paid plan. See [credential and capability state](docs/features/finmind-access.md).
 
 Shioaji quotes, custom-alert status and provisional daily chart bars share the existing current-session subscription cache (up to 200 symbols). Disconnections clear live values. Provisional bars are returned without rewriting history or the closing workflow. FinMind and cnyes news show separate last-success, last-new-article, error and retry times.
+
+Nexus starts one Shioaji connection even when the keychain is slow. This prevents competing connections from repeatedly clearing the live heatmap and board. See the [Shioaji guide](docs/features/shioaji-bridge.md).
 
 Custom-alert forms show a current price, quote time and threshold hint only from a same-day live quote during the trading window. Historical closes never populate those hints. Without a valid quote, the form waits for live data; saved rules remain unchanged.
 
@@ -53,10 +55,11 @@ component's `.local/` folder; API keys are encrypted by the operating system (se
   change, position against the intraday average) and the stock's relative strength; the review groups outcomes by
   tailwind / neutral / headwind and stronger / weaker than the market. This is recorded only — scores, thresholds and
   alerts are unchanged ([details, zh-TW](docs/features/daytrade-market.md)).
-- **Group ranking** – your research groups ranked by turnover-weighted gain, with daily close records.
+- **Group ranking** – your research groups ranked by turnover-weighted gain, with daily close records when same-day data cover at least 80% of the research stocks.
 - **Pattern scanner** – 10 classic patterns over 90 sessions with conditional entry and stop levels.
 - **AI after-market report** – written by Claude, OpenAI, Gemini or any OpenAI-compatible endpoint (including local
-  models), with a short note on every watchlist stock and a downloadable 9:16 summary card.
+  models), with a short note on every watchlist stock and a downloadable 9:16 summary card. The weekday schedule
+  starts at 16:30 once current-day intraday records or valid daily prices are available; time-machine records are optional.
 - **Chip tracking** (Taiwan, FinMind Sponsor) – track chosen broker branches (each branch's market-wide trades after the
   close, streaks, push above a threshold) and rank stocks by the weekly change in 1,000-lot holders. **Warrant tracking**
   adds each tracked branch's call-warrant trades grouped by underlying (big-buy and consecutive-buy alerts; the issuer's
@@ -208,3 +211,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how markets, data sources, 
 
 Market data belongs to its providers; respect each provider's terms and plan limits. EquiLens is provided as is,
 without warranty, and is not investment advice.
+
+For Taiwan stocks without an enabled stock-news provider, the personal news reader searches Google News RSS by company name. It stores only headline metadata and links, filters to the current Taipei calendar date and two preceding days, and preserves existing stored history. Search results are not exhaustive and do not affect scoring.
+
+Stock diagnosis automatically refreshes news on opening and checks once per visible minute. Successful results have a persisted five-minute freshness window. Existing jobs take priority; hidden or closed diagnoses do not initiate requests. Only the news section is replaced, preserving other inputs.
+
+Background news polling also merges matching watchlist headlines into per-stock storage after source completion, preserving concurrent stock updates. Desktop notifications require an open browser tab; initial source seeding does not notify historical headlines.
+
+News leads group identical article URLs for display while retaining original stock-specific review indexes. Stored news remains unchanged.

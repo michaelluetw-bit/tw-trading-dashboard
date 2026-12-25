@@ -1,12 +1,12 @@
-// 首頁：盤前焦點新聞（鉅亨網頭條）＋ 本周大事紀（Forex Factory 經濟數據、Nasdaq 科技財報）。
+// 首頁：最新新聞（鉅亨網、科技新報、自由財經）＋ 本周大事紀。
 import * as MK from './market.js';
 let ctx, esc;
 // 中文介面才顯示中文對照名稱；其他語言顯示原文（經濟數據、公司名稱）
 const zh = () => MK.lang() === 'zh-TW';
 const WD_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const news = { 0: null, 1: null }, loading = { news: false, week: false };
-let week = null, offset = 0, section = 'all', kind = 'all';
-const SECTIONS = [['all', '全部'], ['must', '必讀'], ['tw', '台股'], ['us', '美股'], ['global', '國際'], ['commodity', '原物料・匯率'], ['other', '其他']];
+const loading = { news: false, week: false };
+let news = null, week = null, section = 'all', kind = 'all';
+const SECTIONS = [['all', '全部'], ['must', '必讀'], ['tw', '台股'], ['us', '美股'], ['global', '國際'], ['commodity', '原物料・匯率'], ['technews', '科技新報'], ['ltn', '自由財經'], ['other', '其他']];
 const WD = '日一二三四五六';
 
 export function initBriefing(c) { ctx = c; esc = c.esc; }
@@ -17,16 +17,14 @@ const hm = ms => { const p = parts(ms); return `${p.hour}:${p.minute}`; };
 const mdhm = ms => { const p = parts(ms); return `${Number(p.month)}/${Number(p.day)} ${p.hour}:${p.minute}`; };
 const twToday = () => { const p = parts(Date.now()); return `${p.year}-${p.month}-${p.day}`; };
 const dayLabel = date => { const d = new Date(`${date}T00:00:00Z`); return zh() ? `${d.getUTCMonth() + 1}/${d.getUTCDate()}（${WD[d.getUTCDay()]}）` : `${d.getUTCMonth() + 1}/${d.getUTCDate()} (${WD_EN[d.getUTCDay()]})`; };
-const windowLabel = ms => { const p = parts(ms); return `${dayLabel(`${p.year}-${p.month}-${p.day}`)} ${p.hour}:${p.minute}`; };
 const cap = v => !v ? '' : v >= 1e12 ? `市值 ${(v / 1e12).toFixed(2)} 兆美元` : `市值 ${Math.round(v / 1e8).toLocaleString('en-US')} 億美元`;
 
 /* ---------- 資料載入 ---------- */
 async function get(path) { const r = await fetch(`/api/briefing/${path}`); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '讀取失敗'); return j; }
 async function loadNews(refresh = false) {
-  if (loading.news) return; loading.news = true; paint('news');
-  const o = offset;
-  try { news[o] = await get(`news?offset=${o}${refresh ? '&refresh=1' : ''}`); if (refresh && news[o].stale) ctx.toast(news[o].error); }
-  catch (e) { news[o] = { ...(news[o] || {}), error: e.message, items: news[o]?.items || [] }; }
+  if (loading.news) return; checked.news = Date.now(); loading.news = true; paint('news');
+  try { news = await get('latest-news'); if (refresh && news.stale) ctx.toast(news.error); }
+  catch (e) { news = { ...(news || {}), error: e.message, items: news?.items || [] }; }
   finally { loading.news = false; paint('news'); }
 }
 async function loadWeek(refresh = false) {
@@ -37,40 +35,41 @@ async function loadWeek(refresh = false) {
 }
 function paint(which) { const el = document.getElementById(`brief-${which}`); if (el) el.innerHTML = which === 'news' ? newsBlock() : weekBlock(); }
 
-// 每次繪製首頁時呼叫：沒有資料就載入；本期新聞每 10 分鐘向本機服務確認一次（收盤後自動換到下一期），行事曆每小時一次。
+// 每次繪製首頁時呼叫：新聞每分鐘確認一次，行事曆每小時一次。
 const checked = { news: 0, week: 0 };
 export function mountBriefing() {
   const now = Date.now();
-  if (!news[offset] || offset === 0 && now - checked.news > 10 * 60e3) { checked.news = now; loadNews(); }
+  if (!news || now - checked.news >= 60000) loadNews();
   if (!week || now - checked.week > 3600e3) { checked.week = now; loadWeek(); }
 }
+setInterval(() => { if (!document.hidden && document.getElementById('brief-news')) mountBriefing(); }, 10000);
 
 /* ---------- 版面 ---------- */
 export function briefPage() {
-  // 盤前焦點新聞來自鉅亨網（中文、台股為主）：台股或中文介面才顯示；其他情況只顯示本周大事紀
+  // 中文新聞在台股或中文介面顯示；其他情況只顯示本周大事紀。
   const news = MK.market().id === 'TW' || zh();
-  return `<div class="brief-grid${news ? '' : ' single'}">${news ? `<section class="panel brief" id="brief-news" aria-label="盤前焦點新聞">${newsBlock()}</section>` : ''}<section class="panel brief" id="brief-week" aria-label="本周大事紀">${weekBlock()}</section></div>`;
+  return `<div class="brief-grid${news ? '' : ' single'}">${news ? `<section class="panel brief" id="brief-news" aria-label="最新新聞">${newsBlock()}</section>` : ''}<section class="panel brief" id="brief-week" aria-label="本周大事紀">${weekBlock()}</section></div>`;
 }
 
 function newsBlock() {
-  const n = news[offset], w = n?.window, items = n?.items || [];
+  const n = news, items = n?.items || [];
+  const sources = n?.sources?.length ? n.sources : n?.source ? [{ ...n.source, fetchedAt: n.fetchedAt }] : [];
   const count = k => k === 'all' ? items.length : k === 'must' ? items.filter(i => i.must).length : items.filter(i => i.section === k).length;
   const shown = section === 'all' ? items : section === 'must' ? items.filter(i => i.must) : items.filter(i => i.section === section);
-  const status = !w ? '' : w.inProgress ? `<span class="tag amber">彙整中 · 至 ${hm(Math.min(Date.now(), n.fetchedAt))}</span>` : '<span class="tag cyan">已收齊</span>';
-  return `<div class="panelhead"><div><h2><span class="idx">01</span>盤前焦點新聞</h2><p>${w ? `${windowLabel(w.start)} → ${windowLabel(w.end)} ${status}` : '前一交易日台股收盤 13:30 → 今日 06:00（美股收盤後）'}</p></div>
-  <div class="actions"><div class="segmented" aria-label="新聞期間">${[[0, '本期'], [1, '上一期']].map(([v, l]) => `<button data-brief-offset="${v}" class="${offset === v ? 'selected' : ''}" aria-pressed="${offset === v}">${l}</button>`).join('')}</div><button class="textbtn" data-brief-refresh="news" ${loading.news ? 'disabled' : ''} title="重新取得">${loading.news ? '<i class="spinner"></i>' : '⟳'} 更新</button></div></div>
+  return `<div class="panelhead"><div><h2><span class="idx">01</span>最新新聞</h2><p>鉅亨網約每分鐘、科技新報與自由財經約每五分鐘檢查。</p><p>鉅亨網上次檢查 <span class="mono">${n?.checkedAt ? mdhm(n.checkedAt) : '—'}</span></p></div>
+  <div class="actions"><button class="textbtn" data-brief-refresh="news" ${loading.news ? 'disabled' : ''} title="重新取得">${loading.news ? '<i class="spinner"></i>' : '⟳'} 更新</button></div></div>
   ${items.length ? `<div class="brief-filters" role="group" aria-label="新聞分類">${SECTIONS.filter(([k]) => count(k)).map(([k, l]) => `<button data-brief-section="${k}" class="${section === k ? 'selected' : ''}" aria-pressed="${section === k}">${l}<b>${count(k)}</b></button>`).join('')}</div>` : ''}
   ${n?.error ? `<p class="notice ${items.length ? 'warn' : 'err'} brief-notice" role="alert">${esc(n.error)}</p>` : ''}
-  <div class="brief-scroll">${!n && loading.news ? '<div class="empty"><i class="spinner"></i>正在讀取鉅亨網頭條…</div>'
+  <div class="brief-scroll">${!n && loading.news ? '<div class="empty"><i class="spinner"></i>正在讀取最新新聞…</div>'
     : shown.length ? `<ol class="brief-list">${shown.map(newsItem).join('')}</ol>`
-    : n ? `<div class="empty"><h3>這段期間沒有焦點新聞</h3><p>${w?.inProgress ? '新聞會在台股收盤後陸續更新。' : '可切換「上一期」查看。'}</p></div>` : ''}</div>
-  ${n ? `<p class="fine brief-foot">來源：<a href="${esc(n.source?.url)}" target="_blank" rel="noopener noreferrer">${esc(n.source?.title || '鉅亨網')}</a> · 共 ${items.length} 則 · 取得 ${mdhm(n.fetchedAt)} · 標題與摘要版權屬原媒體</p>` : ''}`;
+    : n ? '<div class="empty"><h3>目前沒有符合分類的新聞</h3></div>' : ''}</div>
+  ${n ? `<p class="fine brief-foot">來源：${sources.map(s => `<span><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a> · 取得 ${s.fetchedAt ? mdhm(s.fetchedAt) : '—'}${s.error ? '（讀取失敗）' : ''}</span>`).join(' · ')} · 共 ${items.length} 則 · 標題與摘要版權屬原媒體</p>` : ''}`;
 }
 
 function newsItem(i) {
   const st = ctx.state(), tw = i.tw.map(id => { const s = st?.stocks.find(x => x.id === id); return s ? `<button class="bi-chip in" data-stock="${esc(id)}" title="開啟走勢／五檔">${esc(s.name)} <span class="mono">${esc(id)}</span></button>` : `<button class="bi-chip mono" data-stock="${esc(id)}" title="開啟走勢／五檔">${esc(id)}</button>`; });
   const us = i.us.map(u => `<span class="bi-chip us">${esc(u.name)}</span>`);
-  return `<li class="brief-item ${i.must ? 'must' : ''}"><div class="bi-meta"><time class="mono">${mdhm(i.time)}</time><span class="bi-cat">${esc(i.category)}</span>${i.must ? '<span class="bi-must">必讀</span>' : ''}</div>
+  return `<li class="brief-item ${i.must ? 'must' : ''}"><div class="bi-meta"><time class="mono">${mdhm(i.time)}</time><span class="bi-cat">${esc(i.category)}</span>${i.publisher && i.publisher !== i.category ? `<span>${esc(i.publisher)}</span>` : ''}${i.must ? '<span class="bi-must">必讀</span>' : ''}</div>
   <a class="bi-title" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.title)}</a>${i.summary ? `<p class="bi-sum">${esc(i.summary)}</p>` : ''}${tw.length || us.length ? `<div class="bi-tags">${[...tw, ...us].join('')}</div>` : ''}</li>`;
 }
 
@@ -103,8 +102,7 @@ function earnRow(e) {
 /* ---------- 互動 ---------- */
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.briefOffset !== undefined) { offset = Number(b.dataset.briefOffset); section = 'all'; paint('news'); if (!news[offset]) loadNews(); else mountBriefing(); }
-  else if (b.dataset.briefSection) { section = b.dataset.briefSection; paint('news'); }
+  if (b.dataset.briefSection) { section = b.dataset.briefSection; paint('news'); }
   else if (b.dataset.briefKind) { kind = b.dataset.briefKind; paint('week'); }
   else if (b.dataset.briefRefresh === 'news') loadNews(true);
   else if (b.dataset.briefRefresh === 'week') loadWeek(true);

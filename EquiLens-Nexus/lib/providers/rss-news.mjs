@@ -72,23 +72,31 @@ function articleDate(value, now) {
   if (!Number.isFinite(time) || time > now + 5 * 60e3) return null;
   return new Date(time).toISOString();
 }
-export function parseRssNews(id, xml, { stocks = [], scope = new Set(), now = Date.now() } = {}) {
+function parseFeed(id, xml, now) {
   const source = RSS_SOURCES[id];
   if (!source || typeof xml !== 'string' || Buffer.byteLength(xml, 'utf8') > MAX_BYTES || /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw fail();
   let parsed;
   try { if (XMLValidator.validate(xml) !== true) throw fail(); parsed = parser.parse(xml); } catch { throw fail(); }
   const root = parsed?.rss, channel = root?.channel;
   if (!root || !Object.hasOwn(root, 'channel') || Array.isArray(channel) || channel !== '' && (!channel || typeof channel !== 'object')) throw fail();
-  const index = matchingIndex(stocks, scope), rows = [];
+  const rows = [];
   for (const entry of list(channel?.item).slice(0, 100)) {
     const title = plain(entry?.title).slice(0, 500), link = articleURL(entry?.link, source.domain), date = articleDate(entry?.pubDate, now);
     if (!title || !link || !date) continue;
     const summary = plain(entry.description).slice(0, 1500), categories = list(entry.category).map(plain);
-    for (const stock_id of match(title, summary, categories, index)) rows.push({ stock_id, title, link, date, source: source.name });
+    rows.push({ title, link, date, summary, categories });
   }
   return rows;
 }
-export async function fetchRssNews(id, { stocks, scope, fetcher = fetch, signal, now = Date.now() } = {}) {
+export function parseRssArticles(id, xml, { now = Date.now() } = {}) {
+  return parseFeed(id, xml, now).map(({ title, link, date }) => ({ title, link, date, source: RSS_SOURCES[id].name }));
+}
+export function parseRssNews(id, xml, { stocks = [], scope = new Set(), now = Date.now() } = {}) {
+  const entries = parseFeed(id, xml, now), index = matchingIndex(stocks, scope), source = RSS_SOURCES[id];
+  return entries.flatMap(({ title, link, date, summary, categories }) => match(title, summary, categories, index)
+    .map(stock_id => ({ stock_id, title, link, date, source: source.name })));
+}
+async function fetchFeed(id, { fetcher = fetch, signal } = {}) {
   const source = RSS_SOURCES[id]; if (!source) throw fail();
   try {
     const response = await fetcher(source.url, { redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(20000), ...(signal ? [signal] : [])]), headers: { Accept: 'application/rss+xml, application/xml, text/xml' } });
@@ -98,6 +106,12 @@ export async function fetchRssNews(id, { stocks, scope, fetcher = fetch, signal,
     try {
       while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > MAX_BYTES) { await reader.cancel(); throw fail(); } chunks.push(value); }
     } finally { reader.releaseLock(); }
-    return parseRssNews(id, new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)), { stocks, scope, now });
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
   } catch { throw fail(); }
+}
+export async function fetchRssNews(id, { stocks, scope, fetcher = fetch, signal, now = Date.now() } = {}) {
+  try { return parseRssNews(id, await fetchFeed(id, { fetcher, signal }), { stocks, scope, now }); } catch { throw fail(); }
+}
+export async function fetchRssArticles(id, { fetcher = fetch, signal, now = Date.now() } = {}) {
+  try { return parseRssArticles(id, await fetchFeed(id, { fetcher, signal }), { now }); } catch { throw fail(); }
 }
